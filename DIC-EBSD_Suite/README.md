@@ -187,6 +187,7 @@ DIC-EBSD_Suite/
 ├── preprocessed_loader.py                     # .mat ローダー（v5/v7.3 両対応）
 ├── stress_strain_mapper_v2.py                 # Stress-Strain Mapper（PyQt6 GUI）
 ├── stress_strain_calc.py                      # 応力–ひずみ計算関数
+├── grain_colors.py                            # 結晶粒マップの配色（隣接粒を異なる色に）
 ├── gb_definitions.py                          # 粒界定義（SpecialBoundary / m'）
 ├── gb_settings_dialog.py                      # 粒界設定ダイアログ
 ├── stats_analysis_v1.py                       # Statistical Analysis（PyQt6 GUI）
