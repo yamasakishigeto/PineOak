@@ -89,6 +89,8 @@ import matplotlib.font_manager as _fm
 import platform as _platform
 from scipy.spatial import cKDTree
 
+from grain_colors import assign_grain_colors
+
 # ── 日本語フォント設定 ────────────────────────────────────────────────────
 _JP_FONTS = {
     'Windows': ['Meiryo', 'Yu Gothic', 'MS Gothic'],
@@ -287,7 +289,7 @@ def load_mat_file(path):
 def make_grain_id_image(data, meta):
     """
     Grain ID（列8）からカラーRGB画像（ny × nx × 3, uint8）を生成する。
-    - GrainID > 0: 粒ごとに固定色（tab20 カラーマップをサイクル）
+    - GrainID > 0: 粒ごとに固定色（隣接粒は必ず異なる色）
     - GrainID = 0: 黒（粒界・未解析）
     - GrainID < 0: 濃灰（anti-grain）
     """
@@ -303,16 +305,7 @@ def make_grain_id_image(data, meta):
             grain_id_map[iy, ix] = int(row[8])
 
     # 有効 Grain ID（>0）に対してカラーを割り当て
-    # tab20/tab20b/tab20c を合成した60色パレットから均等に選ぶ
-    valid_ids = sorted(set(int(v) for v in grain_id_map.flat if v > 0))
-    import matplotlib.cm as _cm
-    _pool = []
-    for _name in ('tab20', 'tab20b', 'tab20c'):
-        _c = matplotlib.colormaps[_name]
-        _pool.extend([_c(i) for i in range(20)])
-    _idxs = np.linspace(0, len(_pool) - 1, max(len(valid_ids), 1), dtype=int)
-    id_to_color = {gid: (np.array(_pool[_idxs[i]][:3]) * 255).astype(np.uint8)
-                   for i, gid in enumerate(valid_ids)}
+    id_to_color = assign_grain_colors(grain_id_map)
 
     rgb = np.zeros((ny, nx, 3), dtype=np.uint8)
     for iy in range(ny):
@@ -899,12 +892,16 @@ def save_xlsx(assigned, dic_xlsx_path, out_path):
         wb_xml = zin.read('xl/workbook.xml').decode('utf-8')
         # 既存 ebsd_georef エントリを除去
         wb_xml = re.sub(
-            r'<sheet [^/]*name="ebsd_georef"[^/]*/>', '', wb_xml)
+            r'<sheet [^>]*name="ebsd_georef"[^>]*/>', '', wb_xml)
         # 最後の </sheets> の前に追加
         # sheetId は既存の最大+1
         ids = list(map(int, re.findall(r'sheetId="(\d+)"', wb_xml)))
         new_id = max(ids) + 1 if ids else 1
-        new_sheet_tag = (f'<sheet name="{SHEET_NAME}" sheetId="{new_id}" '
+        # openpyxl + lxml が書く workbook.xml はルートで xmlns:r を宣言せず
+        # 各 <sheet> 側で宣言するため、追加するタグ自身にも宣言を付ける
+        new_sheet_tag = ('<sheet xmlns:r="http://schemas.openxmlformats.org/'
+                         'officeDocument/2006/relationships" '
+                         f'name="{SHEET_NAME}" sheetId="{new_id}" '
                          f'r:id="{REL_ID}"/>')
         wb_xml = wb_xml.replace('</sheets>', new_sheet_tag + '</sheets>')
         zout.writestr('xl/workbook.xml', wb_xml.encode('utf-8'))
@@ -912,7 +909,7 @@ def save_xlsx(assigned, dic_xlsx_path, out_path):
         # xl/_rels/workbook.xml.rels にリレーション追加
         rels_xml = zin.read('xl/_rels/workbook.xml.rels').decode('utf-8')
         rels_xml = re.sub(
-            r'<Relationship [^/]*Id="' + REL_ID + r'"[^/]*/>', '', rels_xml)
+            r'<Relationship [^>]*Id="' + REL_ID + r'"[^>]*/>', '', rels_xml)
         new_rel = (f'<Relationship Id="{REL_ID}" '
                    f'Type="http://schemas.openxmlformats.org/officeDocument/'
                    f'2006/relationships/worksheet" '
@@ -924,7 +921,7 @@ def save_xlsx(assigned, dic_xlsx_path, out_path):
         # [Content_Types].xml に Override 追加
         ct_xml = zin.read('[Content_Types].xml').decode('utf-8')
         ct_xml = re.sub(
-            r'<Override PartName="/xl/worksheets/sheet_ebsd_georef\.xml"[^/]*/>', '', ct_xml)
+            r'<Override PartName="/xl/worksheets/sheet_ebsd_georef\.xml"[^>]*/>', '', ct_xml)
         new_ct = ('<Override PartName="/xl/worksheets/sheet_ebsd_georef.xml" '
                   'ContentType="application/vnd.openxmlformats-officedocument'
                   '.spreadsheetml.worksheet+xml"/>')
@@ -1119,20 +1116,17 @@ def show_map_viewer(georef_xlsx_path, sem_img, grain_id_img, pts_sem, pts_ebsd):
         return
 
     # Grain IDカラーマップ
-    # tab20 / tab20b / tab20c を合成して最大60色の定性カラーパレットを生成
+    # サブセット格子上の隣接関係から、隣接粒が異なる色になるよう割り当てる
     valid_ids = sorted(set(int(g) for g in gid_view if g > 0))
-    n_grains  = len(valid_ids)
-    def _make_qualitative_colors(n):
-        import matplotlib.cm as _cm
-        pool = []
-        for _name in ('tab20', 'tab20b', 'tab20c'):
-            _c = matplotlib.colormaps[_name]
-            pool.extend([_c(i) for i in range(20)])
-        # pool(60色)から n 色を均等間隔で選ぶ
-        idxs = np.linspace(0, len(pool) - 1, max(n, 1), dtype=int)
-        return [pool[i] for i in idxs]
-    _colors    = _make_qualitative_colors(n_grains)
-    gid_to_rgba = {gid: _colors[i] for i, gid in enumerate(valid_ids)}
+    _ok       = np.isfinite(cx_ref) & np.isfinite(cy_ref)
+    _, _ix    = np.unique(np.round(cx_ref[_ok]), return_inverse=True)
+    _, _iy    = np.unique(np.round(cy_ref[_ok]), return_inverse=True)
+    _gid_grid = np.zeros((_iy.max() + 1, _ix.max() + 1), dtype=int)
+    _gid_grid[_iy, _ix] = gid_view[_ok]
+    _colors   = assign_grain_colors(_gid_grid)
+    # 座標が無く格子に載らない粒は描画されないため灰色で埋めておく
+    gid_to_rgba = {gid: (*(_colors[gid] / 255.0), 1.0) if gid in _colors
+                   else (0.5, 0.5, 0.5, 1.0) for gid in valid_ids}
 
     # --- 粒界セグメント計算 ---
     # 参照グリッドのインデックスで隣接判定し、変形後座標の中点をセル境界として使う

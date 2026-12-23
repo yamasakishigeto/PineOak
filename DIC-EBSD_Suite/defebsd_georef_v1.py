@@ -67,6 +67,8 @@ import matplotlib.font_manager as _fm
 import platform as _platform
 from scipy.spatial import cKDTree
 
+from grain_colors import assign_grain_colors
+
 # ── 日本語フォント設定 ────────────────────────────────────────────────────
 _JP_FONTS = {
     'Windows': ['Meiryo', 'Yu Gothic', 'MS Gothic'],
@@ -235,30 +237,27 @@ def render_deformed_grain_image(cx_def, cy_def, grain_ids, step=None):
     W = int(cx_def.max()) + margin - x_offset + 1
     H = int(cy_def.max()) + margin - y_offset + 1
 
-    # Grain IDごとのカラーパレット
-    valid_ids = sorted(set(int(g) for g in grain_ids if g > 0))
-    pool = []
-    for _name in ('tab20', 'tab20b', 'tab20c'):
-        _c = matplotlib.colormaps[_name]
-        pool.extend([_c(i) for i in range(20)])
-    idxs = np.linspace(0, len(pool) - 1, max(len(valid_ids), 1), dtype=int)
-    gid_to_color = {
-        gid: (np.array(pool[idxs[i]][:3]) * 255).astype(np.uint8)
-        for i, gid in enumerate(valid_ids)
-    }
-
-    canvas = np.zeros((H, W, 3), dtype=np.uint8)
+    # まず粒IDを描き、隣接粒が異なる色になるよう配色してから RGB にする
+    id_canvas = np.zeros((H, W), dtype=np.int32)
     for cx, cy, gid in zip(cx_def, cy_def, grain_ids):
         if gid <= 0:
-            continue
-        color = gid_to_color.get(int(gid))
-        if color is None:
             continue
         col = int(round(cx)) - x_offset
         row = int(round(cy)) - y_offset
         r0, r1 = max(0, row - half), min(H, row + half + 1)
         c0, c1 = max(0, col - half), min(W, col + half + 1)
-        canvas[r0:r1, c0:c1] = color
+        id_canvas[r0:r1, c0:c1] = int(gid)
+
+    # 隣接判定は間引いた画像で行う（高速化）。変形でサブセット間に隙間が
+    # 空いても隣接とみなせるよう、約2ステップ分の距離まで見る
+    k      = max(1, half // 2)
+    colors = assign_grain_colors(id_canvas[::k, ::k],
+                                 radius=int(np.ceil(2 * step_est / k)))
+    lut    = np.full((id_canvas.max() + 1, 3), 128, dtype=np.uint8)
+    lut[0] = 0                               # 粒なし: 黒
+    for gid, color in colors.items():
+        lut[gid] = color
+    canvas = lut[id_canvas]
 
     return canvas, x_offset, y_offset, step_est
 
@@ -401,16 +400,7 @@ def make_grain_id_image(data, meta):
         if 0 <= ix < nx and 0 <= iy < ny:
             grain_id_map[iy, ix] = int(row[8])
 
-    valid_ids = sorted(set(int(v) for v in grain_id_map.flat if v > 0))
-    pool = []
-    for _name in ('tab20', 'tab20b', 'tab20c'):
-        _c = matplotlib.colormaps[_name]
-        pool.extend([_c(i) for i in range(20)])
-    idxs = np.linspace(0, len(pool) - 1, max(len(valid_ids), 1), dtype=int)
-    id_to_color = {
-        gid: (np.array(pool[idxs[i]][:3]) * 255).astype(np.uint8)
-        for i, gid in enumerate(valid_ids)
-    }
+    id_to_color = assign_grain_colors(grain_id_map)
 
     rgb = np.zeros((ny, nx, 3), dtype=np.uint8)
     for iy in range(ny):
